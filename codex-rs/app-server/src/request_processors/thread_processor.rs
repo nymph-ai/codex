@@ -4993,6 +4993,23 @@ impl ThreadRequestProcessor {
         } else if let Ok(existing_thread_id) = ThreadId::from_string(&params.thread_id)
             && let Ok(existing_thread) = self.thread_manager.get_thread(existing_thread_id).await
         {
+            // A loaded thread is resumable before its first turn: another client of
+            // this daemon (a second UI, or the one that started it reconnecting) joins
+            // it, so a rollout that is still lazy is written now rather than at the
+            // first user message. Only a missing rollout does this: existing metadata
+            // stays readable while an active turn holds the history writer.
+            if self
+                .thread_store
+                .read_thread(StoreReadThreadParams {
+                    thread_id: existing_thread_id,
+                    include_archived: true,
+                    include_history: false,
+                })
+                .await
+                .is_err_and(|err| err.is_missing_for_read(existing_thread_id))
+            {
+                existing_thread.ensure_rollout_materialized().await;
+            }
             let source_thread = self
                 .read_stored_thread_for_resume(
                     &params.thread_id,
