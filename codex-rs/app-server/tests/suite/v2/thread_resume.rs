@@ -5610,6 +5610,7 @@ async fn thread_resume_checkpoints_settings_without_advancing_recency() -> Resul
     let unsubscribe_id = mcp
         .send_thread_unsubscribe_request(ThreadUnsubscribeParams {
             thread_id: thread_id.clone(),
+            unload_if_last: None,
         })
         .await?;
     timeout(

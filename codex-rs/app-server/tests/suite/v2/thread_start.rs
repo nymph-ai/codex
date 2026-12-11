@@ -228,6 +228,7 @@ async fn thread_start_reports_actual_daybreak_enrollment() -> Result<()> {
                     request_id,
                     params: ThreadUnsubscribeParams {
                         thread_id: thread_id.clone(),
+                        unload_if_last: None,
                     },
                 })
                 .await?;

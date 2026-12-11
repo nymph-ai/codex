@@ -718,6 +718,7 @@ async fn cold_resume_preserves_effective_developer_instructions_for_worker(
                 request_id,
                 params: ThreadUnsubscribeParams {
                     thread_id: child_thread_id.clone(),
+                    unload_if_last: None,
                 },
             })
             .await?;
