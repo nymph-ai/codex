@@ -1761,6 +1761,7 @@ async fn thread_fork_creates_reference_backed_paginated_thread() -> Result<()> {
             request_id,
             params: ThreadUnsubscribeParams {
                 thread_id: forked_thread_id.clone(),
+                unload_if_last: None,
             },
         })
         .await?;
@@ -1779,6 +1780,7 @@ async fn thread_fork_creates_reference_backed_paginated_thread() -> Result<()> {
             request_id,
             params: ThreadUnsubscribeParams {
                 thread_id: nested_thread.id,
+                unload_if_last: None,
             },
         })
         .await?;
@@ -3012,6 +3014,7 @@ async fn inheriting_fork_preserves_parent_config(history_mode: ThreadHistoryMode
             request_id,
             params: ThreadUnsubscribeParams {
                 thread_id: child.thread.id.clone(),
+                unload_if_last: None,
             },
         })
         .await?;

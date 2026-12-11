@@ -249,7 +249,10 @@ pub(crate) async fn unsubscribe_temporary_thread(
                     "temporary-structured-unsubscribe-{}",
                     Uuid::new_v4()
                 )),
-                params: ThreadUnsubscribeParams { thread_id },
+                params: ThreadUnsubscribeParams {
+                    thread_id,
+                    unload_if_last: None,
+                },
             },
         ),
     )

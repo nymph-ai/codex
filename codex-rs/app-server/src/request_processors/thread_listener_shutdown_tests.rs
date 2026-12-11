@@ -423,6 +423,7 @@ async fn listener_shutdown_releases_runtime_and_preserves_other_subscribers(
                 },
                 ThreadUnsubscribeParams {
                     thread_id: thread_id.to_string(),
+                    unload_if_last: None,
                 },
             )
             .await

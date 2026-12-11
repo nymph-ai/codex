@@ -63,6 +63,7 @@ async fn idle_unload_finishes_while_writer_coordination_is_locked() -> Result<()
             request_id,
             params: ThreadUnsubscribeParams {
                 thread_id: thread_id.clone(),
+                unload_if_last: None,
             },
         })
         .await?;

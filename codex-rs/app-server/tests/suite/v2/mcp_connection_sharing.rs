@@ -179,6 +179,7 @@ async fn unload_thread(app: &mut TestAppServer, thread_id: &str) -> Result<()> {
             request_id,
             params: ThreadUnsubscribeParams {
                 thread_id: thread_id.to_string(),
+                unload_if_last: None,
             },
         })
         .await?;

@@ -84,6 +84,7 @@ async fn thread_unsubscribe_keeps_thread_loaded_until_idle_timeout() -> Result<(
             request_id,
             params: ThreadUnsubscribeParams {
                 thread_id: thread_id.clone(),
+                unload_if_last: None,
             },
         })
         .await?;
@@ -120,6 +121,7 @@ async fn thread_unsubscribe_keeps_thread_loaded_until_idle_timeout() -> Result<(
             request_id,
             params: ThreadUnsubscribeParams {
                 thread_id: thread_id.clone(),
+                unload_if_last: None,
             },
         })
         .await?;
@@ -341,6 +343,7 @@ async fn thread_unsubscribe_during_turn_keeps_turn_running(
             request_id,
             params: ThreadUnsubscribeParams {
                 thread_id: thread_id.clone(),
+                unload_if_last: None,
             },
         })
         .await?;
@@ -394,7 +397,10 @@ async fn thread_unsubscribe_during_turn_keeps_turn_running(
         let _: ThreadUnsubscribeResponse = mcp
             .request(|request_id| ClientRequest::ThreadUnsubscribe {
                 request_id,
-                params: ThreadUnsubscribeParams { thread_id },
+                params: ThreadUnsubscribeParams {
+                    thread_id,
+                    unload_if_last: None,
+                },
             })
             .await?;
         mcp.assert_no_notification("thread/closed", std::time::Duration::from_millis(250))
@@ -467,6 +473,7 @@ async fn thread_unsubscribe_preserves_cached_status_before_idle_unload() -> Resu
             request_id,
             params: ThreadUnsubscribeParams {
                 thread_id: thread_id.clone(),
+                unload_if_last: None,
             },
         })
         .await?;
@@ -529,6 +536,7 @@ async fn thread_unsubscribe_reports_not_subscribed_before_idle_unload(
             request_id,
             params: ThreadUnsubscribeParams {
                 thread_id: thread_id.clone(),
+                unload_if_last: None,
             },
         })
         .await?;
@@ -540,7 +548,10 @@ async fn thread_unsubscribe_reports_not_subscribed_before_idle_unload(
     let second_unsubscribe: ThreadUnsubscribeResponse = mcp
         .request(|request_id| ClientRequest::ThreadUnsubscribe {
             request_id,
-            params: ThreadUnsubscribeParams { thread_id },
+            params: ThreadUnsubscribeParams {
+                thread_id,
+                unload_if_last: None,
+            },
         })
         .await?;
     assert_eq!(
@@ -721,6 +732,7 @@ enabled_tools = []
                     request_id,
                     params: ThreadUnsubscribeParams {
                         thread_id: child_id.clone(),
+                        unload_if_last: None,
                     },
                 })
                 .await?;

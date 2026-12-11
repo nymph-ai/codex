@@ -1608,6 +1608,16 @@ impl ThreadRequestProcessor {
 
         // Terminal cleanup must not remove a replacement published by a cold resume.
         let _goal_resume_guard = self.thread_state_manager.lock_goal_resume(thread_id).await;
+        if params.unload_if_last == Some(true)
+            && self
+                .unload_last_subscription(thread_id, connection_id)
+                .await?
+        {
+            return Ok(ThreadUnsubscribeResponse {
+                status: ThreadUnsubscribeStatus::Unsubscribed,
+            });
+        }
+
         let was_subscribed = self
             .thread_state_manager
             .unsubscribe_connection_from_thread(thread_id, connection_id)
@@ -1628,6 +1638,60 @@ impl ThreadRequestProcessor {
             ThreadUnsubscribeStatus::NotSubscribed
         };
         Ok(ThreadUnsubscribeResponse { status })
+    }
+
+    // The caller holds the goal/resume lock. The pending entry also fences
+    // listener attachment while persistence and runtime teardown await I/O.
+    async fn unload_last_subscription(
+        &self,
+        thread_id: ThreadId,
+        connection_id: ConnectionId,
+    ) -> Result<bool, JSONRPCErrorError> {
+        let Ok(thread) = self.thread_manager.get_thread(thread_id).await else {
+            return Ok(false);
+        };
+        if thread.session_source().is_internal() {
+            return Ok(false);
+        }
+        {
+            let mut pending = self.pending_thread_unloads.lock().await;
+            if pending.contains_key(&thread_id)
+                || self
+                    .thread_state_manager
+                    .subscribed_connection_ids(thread_id)
+                    .await
+                    != [connection_id]
+            {
+                return Ok(false);
+            }
+            pending.insert(thread_id, watch::channel(()).0);
+        }
+
+        let result = async {
+            // A fresh durable thread may have no rollout yet. Save it before
+            // detaching so a persistence failure leaves the session attached.
+            if !thread.config_snapshot().await.ephemeral {
+                self.thread_store
+                    .persist_thread(thread_id, PersistContext::Standard)
+                    .await
+                    .map_err(|err| thread_store_mutation_error("unload", err))?;
+            }
+            self.thread_state_manager
+                .unsubscribe_connection_from_thread(thread_id, connection_id)
+                .await;
+            self.prepare_thread_for_removal(thread_id, "unload").await?;
+            self.outgoing
+                .send_server_notification(ServerNotification::ThreadClosed(
+                    ThreadClosedNotification {
+                        thread_id: thread_id.to_string(),
+                    },
+                ))
+                .await;
+            Ok(true)
+        }
+        .await;
+        self.pending_thread_unloads.lock().await.remove(&thread_id);
+        result
     }
 
     async fn prepare_thread_for_archive(

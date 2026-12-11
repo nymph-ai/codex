@@ -427,6 +427,7 @@ async fn thread_settings_update_emits_notification_and_updates_future_turns() ->
     let unsubscribe_id = mcp
         .send_thread_unsubscribe_request(ThreadUnsubscribeParams {
             thread_id: thread.id.clone(),
+            unload_if_last: None,
         })
         .await?;
     let unsubscribed: ThreadUnsubscribeResponse =
@@ -464,6 +465,7 @@ async fn thread_settings_update_emits_notification_and_updates_future_turns() ->
     let unsubscribe_id = mcp
         .send_thread_unsubscribe_request(ThreadUnsubscribeParams {
             thread_id: thread.id.clone(),
+            unload_if_last: None,
         })
         .await?;
     let unsubscribed: ThreadUnsubscribeResponse =

@@ -2436,6 +2436,7 @@ impl AppServerSession {
                     request_id,
                     params: ThreadUnsubscribeParams {
                         thread_id: thread_id.to_string(),
+                        unload_if_last: None,
                     },
                 })
                 .await

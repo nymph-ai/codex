@@ -31,7 +31,12 @@ use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ServerRequest;
 use codex_app_server_protocol::ThreadClosedNotification;
 use codex_app_server_protocol::ThreadLoadedListResponse;
+use codex_app_server_protocol::ThreadReadResponse;
+use codex_app_server_protocol::ThreadResumeResponse;
 use codex_app_server_protocol::ThreadStartResponse;
+use codex_app_server_protocol::ThreadStatus;
+use codex_app_server_protocol::ThreadUnsubscribeResponse;
+use codex_app_server_protocol::ThreadUnsubscribeStatus;
 use codex_core::config::ConfigBuilder;
 use codex_login::AuthManager;
 use core_test_support::fs_wait::wait_for_path_exists;
@@ -738,6 +743,154 @@ decision = "prompt-user"
     processor.shutdown_threads().await;
     server.shutdown().await;
     result
+}
+
+#[tokio::test]
+async fn explicit_unsubscribe_unloads_only_after_the_last_subscriber() -> Result<()> {
+    let server = create_mock_responses_server_sequence_unchecked(Vec::new()).await;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri())
+        .with_root_config("thread_unload_delay_secs = 3600")
+        .write(home.path())?;
+    let config = Arc::new(
+        ConfigBuilder::default()
+            .codex_home(home.path().to_path_buf())
+            .build()
+            .await?,
+    );
+    let auth =
+        AuthManager::shared_from_config(config.as_ref(), /*enable_codex_api_key_env*/ false)
+            .await?;
+    let (processor, mut outgoing) = build_test_processor(config, auth).await;
+    let owner_id = ConnectionId(1);
+    let peer_id = ConnectionId(2);
+    let owner = Arc::new(ConnectionSessionState::new(ConnectionOrigin::WebSocket));
+    let peer = Arc::new(ConnectionSessionState::new(ConnectionOrigin::WebSocket));
+    for (id, session) in [(owner_id, &owner), (peer_id, &peer)] {
+        send_request(
+            &processor,
+            id,
+            session,
+            json!({"id": 1, "method": "initialize", "params": {
+                "clientInfo": {"name": "unload-test", "version": "1"},
+                "capabilities": {"experimentalApi": true}
+            }}),
+        )
+        .await;
+        let _: InitializeResponse = read_close_response(&mut outgoing, id, /*request_id*/ 1).await;
+        processor
+            .connection_initialized(id, session.request_attestation())
+            .await;
+    }
+    // This mock processor cannot list paginated turns during resume.
+    send_request(
+        &processor,
+        owner_id,
+        &owner,
+        json!({"id": 2, "method": "thread/start", "params": {"historyMode": "legacy"}}),
+    )
+    .await;
+    let started: ThreadStartResponse =
+        read_close_response(&mut outgoing, owner_id, /*request_id*/ 2).await;
+    let thread_id = started.thread.id;
+
+    send_request(
+        &processor,
+        peer_id,
+        &peer,
+        json!({"id": 2, "method": "thread/resume", "params": {
+            "threadId": thread_id, "excludeTurns": true
+        }}),
+    )
+    .await;
+    let _: ThreadResumeResponse =
+        read_close_response(&mut outgoing, peer_id, /*request_id*/ 2).await;
+
+    for ((id, session), expected) in [
+        ((owner_id, &owner), ThreadStatus::Idle),
+        ((peer_id, &peer), ThreadStatus::NotLoaded),
+    ] {
+        send_request(
+            &processor,
+            id,
+            session,
+            json!({"id": 3, "method": "thread/unsubscribe", "params": {
+                "threadId": thread_id, "unloadIfLast": true
+            }}),
+        )
+        .await;
+        let unsubscribed: ThreadUnsubscribeResponse =
+            read_close_response(&mut outgoing, id, /*request_id*/ 3).await;
+        assert_eq!(unsubscribed.status, ThreadUnsubscribeStatus::Unsubscribed);
+
+        // After the reply, another connection can see whether the runtime
+        // is loaded. Even a thread with no turns survives as saved history.
+        send_request(
+            &processor,
+            owner_id,
+            &owner,
+            json!({"id": 4, "method": "thread/read", "params": {"threadId": thread_id}}),
+        )
+        .await;
+        let read: ThreadReadResponse =
+            read_close_response(&mut outgoing, owner_id, /*request_id*/ 4).await;
+        assert_eq!(read.thread.status, expected);
+    }
+
+    send_request(
+        &processor,
+        peer_id,
+        &peer,
+        json!({"id": 5, "method": "thread/resume", "params": {
+            "threadId": thread_id, "excludeTurns": true
+        }}),
+    )
+    .await;
+    let resumed: ThreadResumeResponse =
+        read_close_response(&mut outgoing, peer_id, /*request_id*/ 5).await;
+    assert_eq!(resumed.thread.id, thread_id);
+
+    drop(outgoing);
+    processor.clear_runtime_references();
+    processor.shutdown_threads().await;
+    Ok(())
+}
+
+async fn read_close_response<T: serde::de::DeserializeOwned>(
+    outgoing: &mut tokio::sync::mpsc::Receiver<OutgoingEnvelope>,
+    expected_connection: ConnectionId,
+    request_id: i64,
+) -> T {
+    let expected_id = RequestId::Integer(request_id);
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let OutgoingEnvelope::ToConnection {
+                connection_id,
+                message,
+                ..
+            } = outgoing.recv().await.expect("outgoing channel closed")
+            else {
+                continue;
+            };
+            if connection_id != expected_connection {
+                continue;
+            }
+            match message {
+                OutgoingMessage::Response(response) if response.id == expected_id => {
+                    return serde_json::from_value(
+                        serde_json::to_value(response.result).expect("serialize response"),
+                    )
+                    .expect("deserialize response");
+                }
+                OutgoingMessage::Error(error) if error.id == expected_id => {
+                    panic!("connection {expected_connection:?} request {request_id}: {error:?}");
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("connection {expected_connection:?} request {request_id} timed out"))
 }
 
 async fn send_request(

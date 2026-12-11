@@ -617,6 +617,7 @@ async fn managed_reviewers_reuse_fork_and_resume_after_parent_shutdown(
             request_id,
             params: ThreadUnsubscribeParams {
                 thread_id: parent.id.clone(),
+                unload_if_last: None,
             },
         })
         .await?;
