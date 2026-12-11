@@ -5,6 +5,8 @@ use crate::McpServerKey;
 mod network_policy_tests;
 #[path = "connection_manager/startup_wait_tests.rs"]
 mod startup_wait_tests;
+#[path = "connection_manager/tool_catalog_refresh_tests.rs"]
+mod tool_catalog_refresh_tests;
 use crate::McpBinding;
 use crate::McpServerPermissions;
 use crate::client_tool_catalog::ClientToolCatalog;
@@ -122,6 +124,7 @@ impl McpConnectionSet {
             disabled_servers: Vec::new(),
             required_servers: Vec::new(),
             optional_startup_deadline: OnceLock::new(),
+            tool_catalog_refresh: Mutex::new(HashMap::new()),
             tool_plugin_context: Arc::new(ToolPluginContext::default()),
             prefix_mcp_tool_names,
             non_prefixed_mcp_tool_servers: Vec::new(),
@@ -144,9 +147,12 @@ impl McpConnectionSet {
         name: impl Into<String>,
         client: AsyncManagedClient,
     ) {
-        let name = name.into();
+        self.insert_test_client_with_key(McpServerKey::unscoped(name), client);
+    }
+
+    fn insert_test_client_with_key(&mut self, key: McpServerKey, client: AsyncManagedClient) {
         self.servers.insert(
-            McpServerKey::unscoped(name.clone()),
+            key.clone(),
             McpServerView {
                 refresh_tool_list: true,
                 refresh_timeout: DEFAULT_STARTUP_TIMEOUT,
@@ -163,8 +169,8 @@ impl McpConnectionSet {
                     _diagnostics_guard: LIVE_CONNECTIONS.track(),
                 }),
                 metadata: McpServerMetadata {
-                    environment_id: String::new(),
-                    server_key: McpServerKey::unscoped(name),
+                    environment_id: key.scoped_environment_id().unwrap_or_default().to_owned(),
+                    server_key: key,
                     pollutes_memory: true,
                     origin: None,
                     supports_parallel_tool_calls: false,
@@ -6594,28 +6600,39 @@ async fn reconciliation_reuses_connection_without_relisting_regular_tools() -> a
     let failed = tokio::time::timeout(Duration::from_secs(3), capture_binding(&reconciled))
         .await
         .expect("refresh must use the reconciled timeout");
-    assert_eq!(failed.tools(), old_step.tools());
-    assert_eq!(
-        failed.list_all_resources(|_| true).await.by_server,
-        HashMap::from([(McpServerKey::unscoped("docs"), vec![])])
+    // Withdraw the previous catalog when a notified server's refresh fails.
+    assert!(failed.tools().is_empty());
+    assert!(
+        failed
+            .list_all_resources(|_| true)
+            .await
+            .by_server
+            .is_empty()
     );
-    assert_eq!(
-        failed.list_all_resource_templates(|_| true).await.by_server,
-        HashMap::from([(McpServerKey::unscoped("docs"), vec![])])
+    assert!(
+        failed
+            .list_all_resource_templates(|_| true)
+            .await
+            .by_server
+            .is_empty()
     );
     let retry_started = tokio::time::Instant::now();
     let retry = capture_binding(&reconciled).await;
-    assert_eq!(retry.tools(), old_step.tools());
+    assert!(retry.tools().is_empty());
     assert_eq!(retry_started.elapsed(), Duration::ZERO);
     block_tool_listing.store(false, Ordering::Release);
     tokio::time::advance(Duration::from_secs(5)).await;
+    // Fork (NYM-1200): publishing a notified catalog waits for calls admitted
+    // against the old one (see tool_catalog_refresh_tests::
+    // http_catalog_publication_waits_for_inflight_prepared_calls), where
+    // upstream publishes alongside them. Finish the admitted call first.
+    release.send(()).unwrap();
+    call.await?.expect_err("test stops before dispatch");
     let (first, second) = tokio::time::timeout(Duration::from_secs(1), async {
         tokio::join!(capture_binding(&previous), capture_binding(&reconciled))
     })
     .await
-    .expect("notification refresh must not wait for a running call");
-    release.send(()).unwrap();
-    call.await?.expect_err("test stops before dispatch");
+    .expect("notification refresh completes once the admitted call finishes");
     assert_eq!(first.tools(), second.tools());
     assert_eq!(
         model_tool_names(first.tools()),

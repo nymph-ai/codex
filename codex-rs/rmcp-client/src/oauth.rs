@@ -95,12 +95,16 @@ pub(crate) use self::issuer_binding::validate_authorization_server_endpoints;
 pub(crate) use self::issuer_binding::validate_refresh_token_issuer;
 pub(crate) use self::refresh_lock::RefreshCredentialLock;
 pub(crate) use self::refresh_transaction::install_tokens_in_manager;
-pub(crate) use self::resolved_store::ResolvedOAuthCredentialStore;
+pub use self::resolved_store::ResolvedOAuthCredentialStore;
 pub(crate) use self::resolved_store::ResolvedOAuthTokens;
 pub(crate) use self::resolved_store::resolve_oauth_tokens_from_store_policy;
-use self::resolved_store::try_resolve_oauth_tokens_from_store_policy;
+pub(crate) use self::resolved_store::try_resolve_oauth_tokens_from_store_policy;
+pub mod daemon_lease;
 pub(crate) use self::runtime::OAuthRuntime;
 pub(crate) use self::transport::OAuthStreamableHttpClient;
+pub use daemon_lease::lease_access_token_from_daemon;
+pub use daemon_lease::lease_access_token_from_socket;
+pub use daemon_lease::resolve_daemon_control_socket_path;
 
 const KEYRING_SERVICE: &str = "Codex MCP Credentials";
 const MCP_OAUTH_SECRET_PREFIX: &str = "MCP_OAUTH";
@@ -150,20 +154,24 @@ pub struct StoredOAuthTokens {
 }
 
 impl StoredOAuthTokens {
-    pub(crate) fn has_refresh_token(&self) -> bool {
+    pub fn has_refresh_token(&self) -> bool {
         self.token_response
             .0
             .refresh_token()
             .is_some_and(|refresh_token| !refresh_token.secret().trim().is_empty())
     }
 
-    pub(crate) fn bound_issuer(&self) -> Option<&str> {
+    pub fn bound_issuer(&self) -> Option<&str> {
         self.issuer
             .as_deref()
             .filter(|issuer| !issuer.trim().is_empty())
     }
 
-    pub(crate) fn access_token_is_usable_without_refresh(&self) -> bool {
+    pub fn access_token(&self) -> &str {
+        self.token_response.0.access_token().secret()
+    }
+
+    pub fn access_token_is_usable_without_refresh(&self) -> bool {
         !token_needs_refresh(self.expires_at)
             && !self
                 .token_response
@@ -205,6 +213,16 @@ impl StoredOAuthCredentialSnapshot {
     /// Returns the normalized credentials originally read from the selected store.
     pub fn credentials(&self) -> &StoredOAuthTokens {
         &self.credentials
+    }
+
+    /// Returns the selected credential store.
+    pub fn store(&self) -> ResolvedOAuthCredentialStore {
+        self.store
+    }
+
+    /// Consumes the snapshot returning its tokens and store.
+    pub fn into_parts(self) -> (StoredOAuthTokens, ResolvedOAuthCredentialStore) {
+        (self.credentials, self.store)
     }
 
     /// Returns whether this snapshot was retained because its store could not be read.
@@ -364,6 +382,45 @@ pub fn stored_oauth_credential_snapshot(
         resolved.tokens,
         resolved.store,
     )))
+}
+
+/// Refreshes OAuth credentials for a server using its resolved store authority,
+/// rotating the refresh token if needed and returning the resulting tokens.
+#[allow(clippy::too_many_arguments)]
+pub async fn refresh_oauth_tokens(
+    server_name: &str,
+    url: &str,
+    initial_tokens: StoredOAuthTokens,
+    credential_store: ResolvedOAuthCredentialStore,
+    default_headers: http::HeaderMap,
+    http_client: Arc<dyn codex_exec_server::HttpClient>,
+    redirect_mode: crate::http_client_adapter::StreamableHttpRedirectMode,
+    force_refresh: bool,
+) -> Result<StoredOAuthTokens> {
+    let oauth_http_client = Arc::new(
+        crate::oauth_http_client::OAuthHttpClientAdapter::new_with_redirect_mode(
+            http_client.clone(),
+            default_headers.clone(),
+            url,
+            !default_headers.is_empty(),
+            redirect_mode,
+        )?,
+    );
+    let mut manager =
+        AuthorizationManager::new_with_oauth_http_client(url.to_string(), oauth_http_client)
+            .await?;
+    manager.set_allow_missing_issuer(true);
+
+    let persistor = OAuthPersistor::new(
+        server_name.to_string(),
+        url.to_string(),
+        Arc::new(Mutex::new(manager)),
+        credential_store,
+        Some(initial_tokens),
+        None,
+    );
+
+    persistor.refresh_tokens(force_refresh).await
 }
 
 fn oauth_store_is_contended(error: &Error) -> bool {
@@ -1222,7 +1279,7 @@ fn expires_in_from_timestamp(expires_at: u64) -> Option<u64> {
     }
 }
 
-fn token_needs_refresh(expires_at: Option<u64>) -> bool {
+pub fn token_needs_refresh(expires_at: Option<u64>) -> bool {
     let Some(expires_at) = expires_at else {
         return false;
     };
