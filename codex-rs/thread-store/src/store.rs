@@ -8,6 +8,7 @@ use futures::future::BoxFuture;
 use std::any::Any;
 use std::fmt;
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -25,6 +26,10 @@ use crate::DeleteThreadParams;
 use crate::DeleteThreadSectionParams;
 use crate::DeleteThreadsParams;
 use crate::DeletedProject;
+use crate::ExportThreadArchiveParams;
+use crate::ExportedThreadArchive;
+use crate::ImportThreadArchiveParams;
+use crate::ImportedThreadArchive;
 use crate::ItemPage;
 use crate::ListItemsParams;
 use crate::ListProjectsParams;
@@ -280,6 +285,51 @@ pub trait ThreadStore: Any + Send + Sync {
         Box::pin(async {
             Err(ThreadStoreError::Unsupported {
                 operation: "resume_thread_with_preparation",
+            })
+        })
+    }
+
+    /// Adopts a rollout file written outside this store (cross-daemon resume).
+    ///
+    /// Implementations copy/register the foreign rollout so the thread becomes
+    /// discoverable by id in this store and future appends land in a
+    /// store-owned file; the source file is never mutated. Returns the
+    /// store-owned rollout path. Rollouts already owned by this store return
+    /// their existing path unchanged. The default is unsupported so stores
+    /// without a file layout keep their current resume behavior.
+    fn import_rollout(&self, _rollout_path: PathBuf) -> ThreadStoreFuture<'_, PathBuf> {
+        Box::pin(async {
+            Err(ThreadStoreError::Unsupported {
+                operation: "import_rollout",
+            })
+        })
+    }
+
+    /// Exports a daemon-owned archive of one cold thread (cross-daemon
+    /// snapshot/restore). With `archive_source`, the source thread is
+    /// archived under its writer locks as part of the export so exactly one
+    /// daemon can drive the thread afterwards. The default is unsupported.
+    fn export_thread_archive(
+        &self,
+        _params: ExportThreadArchiveParams,
+    ) -> ThreadStoreFuture<'_, ExportedThreadArchive> {
+        Box::pin(async {
+            Err(ThreadStoreError::Unsupported {
+                operation: "export_thread_archive",
+            })
+        })
+    }
+
+    /// Imports a thread archive exported by another daemon, installing the
+    /// thread with its original id so a later resume by id behaves exactly
+    /// like resuming a natively written thread. The default is unsupported.
+    fn import_thread_archive(
+        &self,
+        _params: ImportThreadArchiveParams,
+    ) -> ThreadStoreFuture<'_, ImportedThreadArchive> {
+        Box::pin(async {
+            Err(ThreadStoreError::Unsupported {
+                operation: "import_thread_archive",
             })
         })
     }

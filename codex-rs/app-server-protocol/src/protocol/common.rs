@@ -611,6 +611,18 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadSampleCancelResponse,
     },
+    #[experimental("thread/import")]
+    ThreadImport => "thread/import" {
+        params: v2::ThreadImportParams,
+        serialization: None,
+        response: v2::ThreadImportResponse,
+    },
+    #[experimental("thread/export")]
+    ThreadExport => "thread/export" {
+        params: v2::ThreadExportParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadExportResponse,
+    },
     ThreadArchive => "thread/archive" {
         params: v2::ThreadArchiveParams,
         serialization: thread_id(params.thread_id),
@@ -940,6 +952,18 @@ client_request_definitions! {
         params: v2::ThreadReadParams,
         serialization: thread_id(params.thread_id),
         response: v2::ThreadReadResponse,
+    },
+    #[experimental("thread/settings/read")]
+    ThreadSettingsRead => "thread/settings/read" {
+        params: v2::ThreadSettingsReadParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadSettingsReadResponse,
+    },
+    #[experimental("thread/setup/settings/read")]
+    ThreadSetupSettingsRead => "thread/setup/settings/read" {
+        params: v2::ThreadSetupSettingsReadParams,
+        serialization: optional_thread_id(params.thread_id),
+        response: v2::ThreadSetupSettingsReadResponse,
     },
     #[experimental("thread/readState/update")]
     ThreadReadStateUpdate => "thread/readState/update" {
@@ -1377,6 +1401,12 @@ client_request_definitions! {
         params: v2::McpServerOauthLoginParams,
         serialization: mcp_oauth_server(params.name),
         response: v2::McpServerOauthLoginResponse,
+    },
+
+    McpGetAuthToken => "mcp/getAuthToken" {
+        params: v2::McpGetAuthTokenParams,
+        serialization: mcp_oauth_server(params.server_name),
+        response: v2::McpGetAuthTokenResponse,
     },
 
     McpServerRefresh => "config/mcpServer/reload" {
@@ -2673,6 +2703,20 @@ mod tests {
             })
         );
 
+        let mcp_get_token = ClientRequest::McpGetAuthToken {
+            request_id: request_id(),
+            params: v2::McpGetAuthTokenParams {
+                server_name: "server-a".to_string(),
+                force_refresh: Some(false),
+            },
+        };
+        assert_eq!(
+            mcp_get_token.serialization_scope(),
+            Some(ClientRequestSerializationScope::McpOauth {
+                server_name: "server-a".to_string()
+            })
+        );
+
         let mcp_resource_read = ClientRequest::McpResourceRead {
             request_id: request_id(),
             params: v2::McpResourceReadParams {
@@ -3449,6 +3493,7 @@ mod tests {
                 sandbox: v2::SandboxPolicy::DangerFullAccess,
                 active_permission_profile: None,
                 reasoning_effort: None,
+                collaboration_mode: None,
                 multi_agent_mode: MultiAgentMode::ExplicitRequestOnly,
             },
         };

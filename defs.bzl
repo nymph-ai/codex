@@ -344,9 +344,16 @@ def codex_rust_crate(
     )
 
     package_data = DEP_DATA.get(native.package_name())
+    version_parts = package_data["version"].split("-", 1)
+    version_numbers = version_parts[0].split(".")
     rustc_env = {
         "BAZEL_PACKAGE": native.package_name(),
         "CARGO_PKG_NAME": package_data["package_name"],
+        "CARGO_PKG_VERSION": package_data["version"],
+        "CARGO_PKG_VERSION_MAJOR": version_numbers[0],
+        "CARGO_PKG_VERSION_MINOR": version_numbers[1],
+        "CARGO_PKG_VERSION_PATCH": version_numbers[2],
+        "CARGO_PKG_VERSION_PRE": version_parts[1] if len(version_parts) > 1 else "",
     } | rustc_env
 
     # Insta also reads this during macro expansion. Match the test launcher's

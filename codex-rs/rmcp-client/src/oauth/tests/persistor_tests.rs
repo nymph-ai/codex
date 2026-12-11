@@ -545,6 +545,7 @@ async fn assert_concurrent_refreshes(mode: crate::McpOAuthRefreshMode) -> Result
     let live_credentials = match &first {
         OAuthRuntime::Legacy(persistor) => persistor.stored_credentials().await,
         OAuthRuntime::Coordinated { store, .. } => store.stored_credentials().await,
+        OAuthRuntime::DaemonLease { initial_tokens, .. } => Some(initial_tokens.clone()),
     };
     let disk_credentials = stored_oauth_credentials(
         &initial.server_name,
@@ -1164,6 +1165,15 @@ async fn runtime_for(
                 store,
             }
         }
+        crate::McpOAuthRefreshMode::DaemonLease => {
+            let (auth_manager, _store) = coordinated_manager_for(tokens).await?;
+            OAuthRuntime::DaemonLease {
+                server_name: tokens.server_name.clone(),
+                auth_manager,
+                expires_at: Arc::new(tokio::sync::Mutex::new(tokens.expires_at)),
+                initial_tokens: tokens.clone(),
+            }
+        }
     })
 }
 
@@ -1352,6 +1362,9 @@ async fn cancelled_reactive_waiter_never_exchanges_tokens() -> Result<()> {
         let manager = match &runtime {
             OAuthRuntime::Legacy(persistor) => &persistor.inner.authorization_manager,
             OAuthRuntime::Coordinated { auth_manager, .. } => auth_manager,
+            OAuthRuntime::DaemonLease { .. } => {
+                anyhow::bail!("local OAuth refresh mode unexpectedly uses a daemon lease")
+            }
         };
         let guard = manager.lock().await;
         let mut refresh = Box::pin(runtime.refresh_access_token("access-token"));

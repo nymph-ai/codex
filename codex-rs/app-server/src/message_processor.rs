@@ -162,6 +162,7 @@ pub(crate) struct MessageProcessor {
     outgoing: Arc<OutgoingMessageSender>,
     startup_warnings: StartupWarnings,
     models_refresh_worker: ModelsRefreshWorker,
+    mcp_oauth_refresh_worker: crate::mcp_oauth_refresh_worker::McpOAuthRefreshWorker,
     turn_cost_worker: Option<TurnCostWorker>,
     skills_watcher: Arc<SkillsWatcher>,
     account_processor: Arc<AccountRequestProcessor>,
@@ -476,6 +477,11 @@ impl MessageProcessor {
             Arc::clone(&thread_manager),
         ));
         let models_refresh_worker = crate::models_refresh_worker::spawn(&model_catalog);
+        let mcp_oauth_refresh_worker = crate::mcp_oauth_refresh_worker::spawn(
+            config_manager.clone(),
+            Arc::clone(&auth_manager),
+            Arc::clone(&thread_manager),
+        );
         let turn_cost_worker = TurnCostWorker::spawn(
             Arc::clone(&config),
             Arc::clone(&auth_manager),
@@ -688,6 +694,7 @@ impl MessageProcessor {
                 config: config_warnings,
             },
             models_refresh_worker,
+            mcp_oauth_refresh_worker,
             turn_cost_worker,
             skills_watcher,
             account_processor,
@@ -721,6 +728,7 @@ impl MessageProcessor {
         self.account_processor.clear_external_auth();
         self.apps_processor.shutdown();
         self.models_refresh_worker.shutdown();
+        self.mcp_oauth_refresh_worker.shutdown();
         self.skills_watcher.shutdown();
     }
 
@@ -938,6 +946,7 @@ impl MessageProcessor {
 
     pub(crate) async fn drain_background_tasks(&self) {
         self.models_refresh_worker.shutdown();
+        self.mcp_oauth_refresh_worker.shutdown();
         if let Some(worker) = &self.turn_cost_worker {
             worker.shutdown();
         }
@@ -1032,6 +1041,25 @@ impl MessageProcessor {
                 .initialize(id.connection_id, request_id, params, &session)
                 .await
                 .map(|()| session.activate(id.connection_id)),
+            // A daemon-mediated MCP token lease is served before initialize, so a
+            // helper process can borrow the daemon's OAuth tokens without a session.
+            Ok(ClientRequest::McpGetAuthToken { params, .. }) if !session.initialized() => {
+                let outgoing = Arc::clone(&self.outgoing);
+                let mcp_processor = self.mcp_processor.clone();
+                let connection_request_id = id.clone();
+                tokio::spawn(async move {
+                    match mcp_processor.mcp_get_auth_token(params).await {
+                        Ok(Some(payload)) => {
+                            outgoing.send_response(connection_request_id, payload).await;
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            outgoing.send_error(connection_request_id, error).await;
+                        }
+                    }
+                });
+                Ok(None)
+            }
             Ok(request) => self
                 .dispatch_initialized_client_request(id.clone(), request, session, context)
                 .await
@@ -1511,6 +1539,14 @@ impl MessageProcessor {
                     .await;
                 Ok(Some(ThreadSampleCancelResponse {}.into()))
             }
+            ClientRequest::ThreadImport { params, .. } => {
+                self.thread_processor.thread_import(params).await
+            }
+            ClientRequest::ThreadExport { params, .. } => {
+                self.thread_processor
+                    .thread_export(request_id.clone(), params)
+                    .await
+            }
             ClientRequest::ThreadArchive { params, .. } => {
                 self.thread_processor
                     .thread_archive(request_id.clone(), params)
@@ -1750,6 +1786,14 @@ impl MessageProcessor {
             ClientRequest::ThreadRead { params, .. } => {
                 self.thread_processor.thread_read(&request_id, params).await
             }
+            ClientRequest::ThreadSettingsRead { params, .. } => {
+                self.thread_processor.thread_settings_read(params).await
+            }
+            ClientRequest::ThreadSetupSettingsRead { params, .. } => {
+                self.thread_processor
+                    .thread_setup_settings_read(params, app_server_client_name.as_deref())
+                    .await
+            }
             ClientRequest::ThreadReadStateUpdate { params, .. } => {
                 self.thread_processor.thread_read_state_update(params).await
             }
@@ -1971,6 +2015,9 @@ impl MessageProcessor {
             }
             ClientRequest::McpServerRefresh { params, .. } => {
                 self.mcp_processor.mcp_server_refresh(params).await
+            }
+            ClientRequest::McpGetAuthToken { params, .. } => {
+                self.mcp_processor.mcp_get_auth_token(params).await
             }
             ClientRequest::McpServerStatusList { params, .. } => {
                 self.mcp_processor

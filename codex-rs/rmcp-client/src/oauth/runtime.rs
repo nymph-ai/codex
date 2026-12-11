@@ -29,6 +29,12 @@ pub(crate) enum OAuthRuntime {
         auth_manager: Arc<Mutex<AuthorizationManager>>,
         store: OAuthCredentialStore,
     },
+    DaemonLease {
+        server_name: String,
+        auth_manager: Arc<Mutex<AuthorizationManager>>,
+        expires_at: Arc<Mutex<Option<u64>>>,
+        initial_tokens: super::StoredOAuthTokens,
+    },
 }
 
 enum AccessTokenOperation {
@@ -46,6 +52,7 @@ impl OAuthRuntime {
         let credentials = match self {
             Self::Legacy(persistor) => persistor.stored_credentials().await,
             Self::Coordinated { store, .. } => store.stored_credentials().await,
+            Self::DaemonLease { .. } => None,
         };
         credentials.map(|tokens| tokens.token_response.0.access_token().secret().to_string())
     }
@@ -82,6 +89,94 @@ impl OAuthRuntime {
                 .await
                 .context("OAuth refresh task failed")?
             }
+            Self::DaemonLease {
+                server_name,
+                auth_manager,
+                expires_at,
+                initial_tokens,
+            } => {
+                let current_expires_at = *expires_at.lock().await;
+                if !token_needs_refresh(current_expires_at) {
+                    return Ok(());
+                }
+                let auth_manager = Arc::clone(auth_manager);
+                let expires_at = Arc::clone(expires_at);
+                let server_name = server_name.clone();
+                let initial_tokens = initial_tokens.clone();
+                tokio::spawn(async move {
+                    let resp = super::daemon_lease::lease_access_token_from_daemon(
+                        &server_name,
+                        /*force_refresh*/ false,
+                    )
+                    .await?;
+                    *expires_at.lock().await = resp.expires_at;
+
+                    let mut manager = auth_manager.lock().await;
+                    let mut runtime_tokens = initial_tokens.clone();
+                    runtime_tokens
+                        .token_response
+                        .0
+                        .set_access_token(oauth2::AccessToken::new(resp.access_token));
+                    runtime_tokens.token_response.0.set_refresh_token(None);
+                    runtime_tokens.expires_at = resp.expires_at;
+                    super::install_tokens_in_manager(&mut manager, &runtime_tokens, None).await?;
+                    Ok::<(), anyhow::Error>(())
+                })
+                .await
+                .context("Daemon token lease task failed")?
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn force_refresh(&self) -> Result<()> {
+        match self {
+            Self::Legacy(persistor) => persistor.refresh_tokens(true).await.map(|_| ()),
+            Self::Coordinated {
+                auth_manager,
+                store,
+            } => {
+                let auth_manager = Arc::clone(auth_manager);
+                let store = store.clone();
+                tokio::spawn(async move {
+                    let mut manager = auth_manager.lock().await;
+                    store.refresh_if_needed(&mut manager).await
+                })
+                .await
+                .context("OAuth refresh task failed")?
+            }
+            Self::DaemonLease {
+                server_name,
+                auth_manager,
+                expires_at,
+                initial_tokens,
+            } => {
+                let auth_manager = Arc::clone(auth_manager);
+                let expires_at = Arc::clone(expires_at);
+                let server_name = server_name.clone();
+                let initial_tokens = initial_tokens.clone();
+                tokio::spawn(async move {
+                    let resp = super::daemon_lease::lease_access_token_from_daemon(
+                        &server_name,
+                        /*force_refresh*/ true,
+                    )
+                    .await?;
+                    *expires_at.lock().await = resp.expires_at;
+
+                    let mut manager = auth_manager.lock().await;
+                    let mut runtime_tokens = initial_tokens.clone();
+                    runtime_tokens
+                        .token_response
+                        .0
+                        .set_access_token(oauth2::AccessToken::new(resp.access_token));
+                    runtime_tokens.token_response.0.set_refresh_token(None);
+                    runtime_tokens.expires_at = resp.expires_at;
+                    super::install_tokens_in_manager(&mut manager, &runtime_tokens, None).await?;
+                    Ok::<(), anyhow::Error>(())
+                })
+                .await
+                .context("Daemon token lease task failed")?
+            }
         }
     }
     pub(crate) async fn get_access_token(&self) -> Result<String, AuthError> {
@@ -116,6 +211,28 @@ impl OAuthRuntime {
                 Arc::clone(self.authorization_manager()).lock_owned().await,
                 None,
             ),
+            Self::DaemonLease { auth_manager, .. } => {
+                let refresh = match operation {
+                    AccessTokenOperation::Get => self.refresh_if_needed().await,
+                    AccessTokenOperation::Refresh {
+                        rejected_access_token,
+                    } => {
+                        let (_, credentials) = auth_manager.lock().await.get_credentials().await?;
+                        if credentials.as_ref().is_some_and(|tokens| {
+                            tokens.access_token().secret() != &rejected_access_token
+                        }) {
+                            self.refresh_if_needed().await
+                        } else {
+                            self.force_refresh().await
+                        }
+                    }
+                };
+                refresh.map_err(|_| AuthError::AuthorizationRequired)?;
+                let (_, credentials) = auth_manager.lock().await.get_credentials().await?;
+                return credentials
+                    .map(|tokens| tokens.access_token().secret().to_string())
+                    .ok_or(AuthError::AuthorizationRequired);
+            }
         };
         let runtime = self.clone();
         let access_token = async move {
@@ -138,6 +255,7 @@ impl OAuthRuntime {
                                     .await
                             }
                             Self::Legacy(_) => manager.get_access_token().await,
+                            Self::DaemonLease { .. } => Err(AuthError::AuthorizationRequired),
                         }
                     } else {
                         manager
@@ -180,7 +298,9 @@ impl OAuthRuntime {
     fn authorization_manager(&self) -> &Arc<Mutex<AuthorizationManager>> {
         match self {
             Self::Legacy(persistor) => &persistor.inner.authorization_manager,
-            Self::Coordinated { auth_manager, .. } => auth_manager,
+            Self::Coordinated { auth_manager, .. } | Self::DaemonLease { auth_manager, .. } => {
+                auth_manager
+            }
         }
     }
 }

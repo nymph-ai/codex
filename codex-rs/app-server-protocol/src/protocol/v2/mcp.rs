@@ -359,6 +359,31 @@ pub struct McpServerOauthLoginResponse {
     #[ts(optional)]
     pub login_id: Option<String>,
 }
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct McpGetAuthTokenParams {
+    #[serde(alias = "server_name")]
+    pub server_name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "force_refresh"
+    )]
+    #[ts(optional = nullable)]
+    pub force_refresh: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct McpGetAuthTokenResponse {
+    #[serde(alias = "access_token")]
+    pub access_token: String,
+    #[serde(default, alias = "expires_at")]
+    pub expires_at: Option<u64>,
+}
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
