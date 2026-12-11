@@ -1613,6 +1613,7 @@ async fn invalidated_root_unsubscribes_after_its_child_finishes() -> Result<()> 
     let request = ClientRequest::ThreadUnsubscribe {
         request_id: server.next_request_id(),
         params: ThreadUnsubscribeParams {
+            unload_if_last: None,
             thread_id: thread_id.to_string(),
         },
     };
