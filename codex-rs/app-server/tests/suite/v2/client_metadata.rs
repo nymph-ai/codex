@@ -793,6 +793,7 @@ async fn resumed_closed_subagent_retains_raw_usage_attribution() -> Result<()> {
     // Resume from the child's subscription after both original runtimes are gone.
     let id = app
         .send_thread_unsubscribe_request(ThreadUnsubscribeParams {
+            unload_if_last: None,
             thread_id: parent.id.clone(),
         })
         .await?;
