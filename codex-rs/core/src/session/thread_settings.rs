@@ -121,11 +121,13 @@ fn is_settled_setup_boundary(thread_id: ThreadId, history: &[RolloutItem]) -> bo
     // A final matching native completion proves a suspension cannot be awaiting continuation.
     // An unprompted root with its own durable setup checkpoint is also a complete boundary.
     let mut boundary = history.iter().rev().filter_map(|item| match item {
-        RolloutItem::EventMsg(
-            event @ (EventMsg::TurnStarted(_)
-            | EventMsg::TurnComplete(_)
-            | EventMsg::TurnAborted(_)),
-        ) => Some(event),
+        RolloutItem::EventMsg {
+            event:
+                event @ (EventMsg::TurnStarted(_)
+                | EventMsg::TurnComplete(_)
+                | EventMsg::TurnAborted(_)),
+            ..
+        } => Some(event),
         _ => None,
     });
     match boundary.next() {
@@ -255,8 +257,8 @@ impl Session {
                     .await
                     .map_err(persisted)?;
                 live_thread.flush().await.map_err(persisted)?;
-                let previous_config = self.build_effective_session_config(previous);
-                let next_config = self.build_effective_session_config(&next);
+                let previous_config = Self::build_effective_session_config(previous);
+                let next_config = Self::build_effective_session_config(&next);
                 state.session_configuration = next.clone();
                 state.last_started_turn_id = None;
                 drop(state);
