@@ -23405,6 +23405,59 @@
       "title": "ThreadNameUpdatedNotification",
       "type": "object"
     },
+    "ThreadOptionSettings": {
+      "properties": {
+        "activePermissionProfile": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivePermissionProfile"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "collaborationMode": {
+          "$ref": "#/definitions/ModeKind"
+        },
+        "cwd": {
+          "$ref": "#/definitions/AbsolutePathBuf"
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ReasoningEffort"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "type": "string"
+        },
+        "modelProvider": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/definitions/ThreadSettingsOrigin"
+        },
+        "serviceTier": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "collaborationMode",
+        "cwd",
+        "model",
+        "modelProvider",
+        "origin"
+      ],
+      "type": "object"
+    },
     "ThreadPredictionResult": {
       "oneOf": [
         {
@@ -24556,6 +24609,47 @@
       "title": "ThreadResumeResponse",
       "type": "object"
     },
+    "ThreadResumeSetupOption": {
+      "description": "Ordered selections supported by the retained warm-resume setup path.",
+      "oneOf": [
+        {
+          "properties": {
+            "option": {
+              "enum": [
+                "collaborationMode"
+              ],
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/definitions/ModeKind"
+            }
+          },
+          "required": [
+            "option",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "option": {
+              "enum": [
+                "reasoningEffort"
+              ],
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/definitions/ReasoningEffort"
+            }
+          },
+          "required": [
+            "option",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ThreadRevertParams": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "description": "Replace a paginated thread's durable history with the prefix before one turn.\n\nThis only changes persisted conversation history. It does not revert local file changes.",
@@ -25057,6 +25151,14 @@
         "sandboxPolicy"
       ],
       "type": "object"
+    },
+    "ThreadSettingsOrigin": {
+      "enum": [
+        "loaded",
+        "retained",
+        "resolved"
+      ],
+      "type": "string"
     },
     "ThreadSettingsUpdatedNotification": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -26066,6 +26168,13 @@
       "properties": {
         "threadId": {
           "type": "string"
+        },
+        "unloadIfLast": {
+          "description": "Unload before replying if this connection is the last subscriber.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [

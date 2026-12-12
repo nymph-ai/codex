@@ -536,6 +536,14 @@
         }
       ]
     },
+    "ModeKind": {
+      "description": "Initial collaboration mode to use when the TUI starts.",
+      "enum": [
+        "plan",
+        "default"
+      ],
+      "type": "string"
+    },
     "Personality": {
       "description": "Deprecated: `friendly` and `pragmatic` no longer select a style.",
       "enum": [
@@ -1598,6 +1606,47 @@
         }
       },
       "type": "object"
+    },
+    "ThreadResumeSetupOption": {
+      "description": "Ordered selections supported by the retained warm-resume setup path.",
+      "oneOf": [
+        {
+          "properties": {
+            "option": {
+              "enum": [
+                "collaborationMode"
+              ],
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/definitions/ModeKind"
+            }
+          },
+          "required": [
+            "option",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "option": {
+              "enum": [
+                "reasoningEffort"
+              ],
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/definitions/ReasoningEffort"
+            }
+          },
+          "required": [
+            "option",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "TurnItemsView": {
       "oneOf": [

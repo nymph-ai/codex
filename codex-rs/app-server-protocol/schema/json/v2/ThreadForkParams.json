@@ -63,6 +63,19 @@
         }
       ]
     },
+    "ModeKind": {
+      "description": "Initial collaboration mode to use when the TUI starts.",
+      "enum": [
+        "plan",
+        "default"
+      ],
+      "type": "string"
+    },
+    "ReasoningEffort": {
+      "description": "A non-empty reasoning effort value advertised by the model.",
+      "minLength": 1,
+      "type": "string"
+    },
     "SandboxMode": {
       "enum": [
         "read-only",
@@ -70,6 +83,47 @@
         "danger-full-access"
       ],
       "type": "string"
+    },
+    "ThreadResumeSetupOption": {
+      "description": "Ordered selections supported by the retained warm-resume setup path.",
+      "oneOf": [
+        {
+          "properties": {
+            "option": {
+              "enum": [
+                "collaborationMode"
+              ],
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/definitions/ModeKind"
+            }
+          },
+          "required": [
+            "option",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "option": {
+              "enum": [
+                "reasoningEffort"
+              ],
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/definitions/ReasoningEffort"
+            }
+          },
+          "required": [
+            "option",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "ThreadSource": {
       "type": "string"

@@ -3,6 +3,13 @@
   "properties": {
     "threadId": {
       "type": "string"
+    },
+    "unloadIfLast": {
+      "description": "Unload before replying if this connection is the last subscriber.",
+      "type": [
+        "boolean",
+        "null"
+      ]
     }
   },
   "required": [

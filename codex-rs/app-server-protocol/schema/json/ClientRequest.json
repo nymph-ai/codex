@@ -5756,6 +5756,47 @@
       ],
       "type": "object"
     },
+    "ThreadResumeSetupOption": {
+      "description": "Ordered selections supported by the retained warm-resume setup path.",
+      "oneOf": [
+        {
+          "properties": {
+            "option": {
+              "enum": [
+                "collaborationMode"
+              ],
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/definitions/ModeKind"
+            }
+          },
+          "required": [
+            "option",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "option": {
+              "enum": [
+                "reasoningEffort"
+              ],
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/definitions/ReasoningEffort"
+            }
+          },
+          "required": [
+            "option",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ThreadRevertParams": {
       "description": "Replace a paginated thread's durable history with the prefix before one turn.\n\nThis only changes persisted conversation history. It does not revert local file changes.",
       "properties": {
@@ -6175,6 +6216,13 @@
       "properties": {
         "threadId": {
           "type": "string"
+        },
+        "unloadIfLast": {
+          "description": "Unload before replying if this connection is the last subscriber.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [
