@@ -39,16 +39,26 @@ async fn http_policy_capacity_preserves_retry_advice_and_terminal_behavior() {
                 ),
                 retry_after: advice,
             }));
+            // The fork backs off on a headerless overload (bounded, jittered);
+            // policy capacity without advice stays terminal as upstream has it.
+            let delay = error.retry_delay(/*retry_count*/ 1);
+            let backpressure = advice.is_none() && expected == CodexErrorInfo::ServerOverloaded;
             assert_eq!(
                 (
                     error.to_codex_protocol_error(),
                     error.retry_after(),
-                    error.retry_delay(/*retry_count*/ 1)
+                    if backpressure {
+                        delay
+                            .filter(|delay| *delay <= Duration::from_secs(60))
+                            .map(|_| Duration::from_secs(3))
+                    } else {
+                        delay
+                    }
                 ),
                 (
                     expected.clone(),
                     advice,
-                    advice.map(|_| Duration::from_secs(3))
+                    (advice.is_some() || backpressure).then_some(Duration::from_secs(3))
                 )
             );
         }
@@ -179,7 +189,7 @@ fn map_http_error_classifies_provider_codes() {
             503,
             "server_is_overloaded",
             CodexErrorInfo::ServerOverloaded,
-            false,
+            true,
         ),
         (503, "slow_down", CodexErrorInfo::RateLimitExceeded, true),
         (
@@ -1287,6 +1297,29 @@ fn runtime_auth_denials_stop_retries_without_losing_http_diagnostics() {
             assert_eq!(
                 (&details.body, details.status, details.request_id.as_deref()),
                 (&body, status, Some("request-runtime"))
+            );
+        }
+    }
+}
+
+#[test]
+fn http_429_capacity_is_backpressure_without_turning_quota_into_retries() {
+    for (code, retryable) in [
+        ("server_is_overloaded", true),
+        ("insufficient_quota", false),
+    ] {
+        let error = map_api_error(ApiError::Transport(TransportError::Http {
+            status: http::StatusCode::TOO_MANY_REQUESTS,
+            url: None,
+            headers: None,
+            body: Some(serde_json::json!({"error": {"code": code}}).to_string()),
+            retry_after: None,
+        }));
+        assert_eq!(error.retry_delay(1).is_some(), retryable);
+        if retryable {
+            assert_eq!(
+                error.to_codex_protocol_error(),
+                CodexErrorInfo::ServerOverloaded
             );
         }
     }
