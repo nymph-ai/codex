@@ -2,5 +2,8 @@ load("//:defs.bzl", "codex_rust_crate")
 
 codex_rust_crate(
     name = "thread-store",
+    # A thread archive written by the previous fork release, imported by the
+    # cross-version test in src/local/transfer_tests.rs.
+    compile_data = glob(["src/local/testdata/**"]),
     crate_name = "codex_thread_store",
 )

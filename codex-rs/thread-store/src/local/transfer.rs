@@ -13,6 +13,13 @@
 //! first, fencing it against local resume; that is the exact-move mode.
 //! Import installs the files atomically, rebuilds the SQLite projections,
 //! restores goal and attachments, and rolls back its own installs on error.
+//!
+//! A move may return to a store that still holds the thread, provided that
+//! copy is archived and its lineage is a prefix of the archive's (same
+//! rollout ids, each local segment's content a prefix of the imported one).
+//! The archived copy is parked under the import's staging directory while
+//! the archive installs, and put back with its state if the import fails.
+//! A live copy, or one whose history diverged, is refused.
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -1018,19 +1025,66 @@ async fn import_staged(
     lock_ids.push(thread_id);
     let _locks = lock_cold(store, lock_ids).await?;
 
-    if state_db
+    // A thread this store already holds may only be replaced by a move back:
+    // the local copy is archived (fenced) and its lineage is a prefix of the
+    // archive. A live copy, or one whose history diverged, is refused.
+    let displaced = match state_db
         .get_thread(thread_id)
         .await
         .map_err(|err| internal(format!("failed to read thread metadata: {err}")))?
-        .is_some()
     {
-        return Err(conflict(format!(
-            "thread {thread_id} already exists in this store; resume it by thread id instead of importing over it"
-        )));
-    }
+        None => None,
+        Some(existing) if existing.archived_at.is_none() => {
+            return Err(conflict(format!(
+                "thread {thread_id} already exists in this store; resume it by thread id instead of importing over it"
+            )));
+        }
+        Some(_) => Some(displace_archived_copy(store, state_db, manifest, staging_dir).await?),
+    };
 
-    // Plan every destination before installing any of them. A pre-existing
-    // file is kept only when its content digest matches exactly.
+    let mut progress = InstallProgress::default();
+    let installed = plan_and_install(
+        store,
+        state_db,
+        manifest,
+        staging_dir,
+        goal.as_ref(),
+        &mut progress,
+    )
+    .await;
+    let err = match installed {
+        Ok(imported) => return Ok(imported),
+        Err(err) => err,
+    };
+    let mut rollback_errors = Vec::new();
+    if let Err(rollback_err) = rollback_import(store, thread_id, &progress).await {
+        rollback_errors.push(rollback_err);
+    }
+    if let Some(displaced) = &displaced
+        && let Err(restore_err) = restore_displaced(store, state_db, thread_id, displaced).await
+    {
+        rollback_errors.push(restore_err);
+    }
+    if rollback_errors.is_empty() {
+        Err(err)
+    } else {
+        Err(internal(format!(
+            "thread archive import failed: {err}; rollback also failed: {}",
+            rollback_errors.join("; ")
+        )))
+    }
+}
+
+/// Plans every destination before installing any of them, then installs. A
+/// pre-existing file is kept only when its content digest matches exactly.
+async fn plan_and_install(
+    store: &LocalThreadStore,
+    state_db: &codex_rollout::StateDbHandle,
+    manifest: &ThreadArchiveManifest,
+    staging_dir: &Path,
+    goal: Option<&codex_state::ThreadGoal>,
+    progress: &mut InstallProgress,
+) -> ThreadStoreResult<ImportedThreadArchive> {
     let mut plan: Vec<(&ArchiveSegment, PathBuf, bool)> = Vec::new();
     for segment in &manifest.segments {
         let destination = destination_for(store, segment)?;
@@ -1052,27 +1106,214 @@ async fn import_staged(
             None => plan.push((segment, destination, false)),
         }
     }
-
-    let mut progress = InstallProgress::default();
-    let installed = install_segments(
+    install_segments(
         store,
         state_db,
         manifest,
         staging_dir,
         &plan,
-        goal.as_ref(),
-        &mut progress,
+        goal,
+        progress,
+    )
+    .await
+}
+
+/// An archived local copy of the imported thread, parked aside while the
+/// archive installs, with the state it had so a failed import can put it back.
+struct DisplacedCopy {
+    /// `(original path, parked path)` for each rollout file the thread owns.
+    files: Vec<(PathBuf, PathBuf)>,
+    /// Original path of the rollout the archived copy had selected.
+    current: Option<PathBuf>,
+    goal: Option<codex_state::ThreadGoal>,
+    attachments: Vec<ArchiveAttachment>,
+}
+
+fn open_content(path: &Path) -> std::io::Result<Box<dyn Read>> {
+    let file = std::fs::File::open(path)?;
+    if is_compressed_rollout(path) {
+        Ok(Box::new(zstd::stream::read::Decoder::new(file)?))
+    } else {
+        Ok(Box::new(file))
+    }
+}
+
+/// True when the decompressed content of `prefix` is a byte prefix of the
+/// decompressed content of `full`. Rollouts are append-only, so an older copy
+/// of the same segment is always a prefix of a newer one.
+fn content_is_prefix(prefix: &Path, full: &Path) -> std::io::Result<bool> {
+    let mut prefix = open_content(prefix)?;
+    let mut full = open_content(full)?;
+    let mut prefix_buffer = vec![0u8; 64 * 1024];
+    let mut full_buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = prefix.read(&mut prefix_buffer)?;
+        if read == 0 {
+            return Ok(true);
+        }
+        if let Err(err) = full.read_exact(&mut full_buffer[..read]) {
+            return if err.kind() == std::io::ErrorKind::UnexpectedEof {
+                Ok(false)
+            } else {
+                Err(err)
+            };
+        }
+        if prefix_buffer[..read] != full_buffer[..read] {
+            return Ok(false);
+        }
+    }
+}
+
+/// Accepts a move back onto an archived local copy and parks that copy.
+///
+/// The copy's whole lineage must be carried by the archive, segment by
+/// segment, with each local segment's content a prefix of the archived one:
+/// the archive then holds everything the copy did, plus what happened since
+/// it moved away. The copy's own rollout files are moved under the staging
+/// directory and its state rows are dropped; `restore_displaced` undoes both.
+async fn displace_archived_copy(
+    store: &LocalThreadStore,
+    state_db: &codex_rollout::StateDbHandle,
+    manifest: &ThreadArchiveManifest,
+    staging_dir: &Path,
+) -> ThreadStoreResult<DisplacedCopy> {
+    let thread_id = manifest.thread_id;
+    let (sources, current) = match lineage_sources(store, thread_id).await {
+        Ok((sources, selected)) => {
+            if selected.location != RolloutLocation::Archived {
+                return Err(conflict(format!(
+                    "thread {thread_id} is archived in this store but its rollout is not; refusing to import over it"
+                )));
+            }
+            (sources, Some(selected.path))
+        }
+        // An archived state row without any rollout holds no history to lose.
+        Err(ThreadStoreError::ThreadNotFound { .. }) => (Vec::new(), None),
+        Err(err) => return Err(err),
+    };
+
+    for source in &sources {
+        let segment = manifest
+            .segments
+            .iter()
+            .find(|segment| segment.rollout_id == source.rollout_id)
+            .ok_or_else(|| {
+                conflict(format!(
+                    "the archived copy of thread {thread_id} has rollout {} that the archive does not carry; refusing to drop history",
+                    source.rollout_id
+                ))
+            })?;
+        if segment.owner_thread_id != source.owner_thread_id {
+            return Err(conflict(format!(
+                "rollout {} belongs to thread {} here but to {} in the archive",
+                source.rollout_id, source.owner_thread_id, segment.owner_thread_id
+            )));
+        }
+        let local = source.path.clone();
+        let staged = staging_dir.join(&segment.file_name);
+        let is_prefix = tokio::task::spawn_blocking(move || content_is_prefix(&local, &staged))
+            .await
+            .map_err(|err| internal(format!("thread archive comparison failed: {err}")))?
+            .map_err(|err| io_internal("failed to compare the archived copy", err))?;
+        if !is_prefix {
+            return Err(conflict(format!(
+                "the archived copy of rollout `{}` is not a prefix of the imported one; the lineages diverged",
+                source.path.display()
+            )));
+        }
+    }
+
+    let goal = state_db
+        .thread_goals()
+        .get_thread_goal(thread_id)
+        .await
+        .map_err(|err| internal(format!("failed to read thread goal: {err}")))?;
+    let attachments = capture_attachments(state_db, thread_id).await?;
+
+    let parked_dir = staging_dir.join("displaced");
+    tokio::fs::create_dir_all(&parked_dir)
+        .await
+        .map_err(|err| io_internal("failed to create the displaced copy directory", err))?;
+    let mut displaced = DisplacedCopy {
+        files: Vec::new(),
+        current,
+        goal,
+        attachments,
+    };
+    // Only the thread's own segments move; a fork base owned by another
+    // thread stays where it is and is reused or installed beside it.
+    for source in sources
+        .iter()
+        .filter(|source| source.owner_thread_id == thread_id)
+    {
+        let parked = parked_dir.join(&source.file_name);
+        if let Err(err) = tokio::fs::rename(&source.path, &parked).await {
+            let _ = unpark(&displaced).await;
+            return Err(io_internal("failed to set the archived copy aside", err));
+        }
+        displaced.files.push((source.path.clone(), parked));
+    }
+    if let Err(err) = super::delete_thread::delete_state_rows(store, &[thread_id]).await {
+        let _ = unpark(&displaced).await;
+        return Err(err);
+    }
+    Ok(displaced)
+}
+
+async fn unpark(displaced: &DisplacedCopy) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for (original, parked) in displaced.files.iter().rev() {
+        if let Err(err) = tokio::fs::rename(parked, original).await {
+            errors.push(format!("failed to restore `{}`: {err}", original.display()));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+/// Puts an archived copy back after a failed move-back import.
+async fn restore_displaced(
+    store: &LocalThreadStore,
+    state_db: &codex_rollout::StateDbHandle,
+    thread_id: ThreadId,
+    displaced: &DisplacedCopy,
+) -> Result<(), String> {
+    unpark(displaced).await?;
+    let Some(current) = &displaced.current else {
+        return Ok(());
+    };
+    super::thread_history_materialization::materialize_to_sqlite(store, thread_id, current)
+        .await
+        .map_err(|err| format!("failed to re-register the archived copy: {err}"))?;
+    codex_rollout::state_db::read_repair_rollout_path(
+        Some(state_db.as_ref()),
+        Some(thread_id),
+        Some(true),
+        current,
     )
     .await;
-    match installed {
-        Ok(imported) => Ok(imported),
-        Err(err) => match rollback_import(store, thread_id, &progress).await {
-            Ok(()) => Err(err),
-            Err(rollback_err) => Err(internal(format!(
-                "thread archive import failed: {err}; rollback also failed: {rollback_err}"
-            ))),
-        },
+    for attachment in &displaced.attachments {
+        state_db
+            .add_thread_attachment(
+                thread_id,
+                &attachment.attachment_type,
+                &attachment.identity_key,
+                &attachment.payload,
+            )
+            .await
+            .map_err(|err| format!("failed to restore an attachment: {err}"))?;
     }
+    if let Some(goal) = &displaced.goal {
+        state_db
+            .thread_goals()
+            .replace_thread_goal_snapshot(goal)
+            .await
+            .map_err(|err| format!("failed to restore the goal: {err}"))?;
+    }
+    Ok(())
 }
 
 async fn install_segments(
@@ -1190,3 +1431,7 @@ async fn install_segments(
         rollout_path: root_path,
     })
 }
+
+#[cfg(test)]
+#[path = "transfer_tests.rs"]
+mod tests;
