@@ -632,6 +632,18 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadSampleCancelResponse,
     },
+    #[experimental("thread/import")]
+    ThreadImport => "thread/import" {
+        params: v2::ThreadImportParams,
+        serialization: None,
+        response: v2::ThreadImportResponse,
+    },
+    #[experimental("thread/export")]
+    ThreadExport => "thread/export" {
+        params: v2::ThreadExportParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadExportResponse,
+    },
     ThreadArchive => "thread/archive" {
         params: v2::ThreadArchiveParams,
         serialization: thread_id(params.thread_id),
