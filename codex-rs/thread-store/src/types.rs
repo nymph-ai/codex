@@ -332,6 +332,52 @@ pub struct ReadThreadByRolloutPathParams {
     pub include_history: bool,
 }
 
+/// Parameters for exporting a daemon-owned thread archive (cross-daemon
+/// snapshot/restore). The archive carries the thread's full rollout lineage
+/// plus its goal and attachment state; it is written by the owning daemon,
+/// never assembled by callers from rollout bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportThreadArchiveParams {
+    /// Thread to export. The thread must be cold: no live writer may exist.
+    pub thread_id: ThreadId,
+    /// Archive the source thread as part of the export, fencing it against
+    /// further local resume. This is the exact-move mode; without it the
+    /// export is a plain snapshot and the source stays resumable.
+    pub archive_source: bool,
+}
+
+/// Result of a successful thread archive export.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedThreadArchive {
+    /// Thread contained in the archive.
+    pub thread_id: ThreadId,
+    /// Daemon-owned archive file path on the exporting host.
+    pub archive_path: PathBuf,
+    /// Lowercase hex SHA-256 of the archive file bytes.
+    pub sha256: String,
+    /// Archive file size in bytes.
+    pub byte_len: u64,
+    /// Whether the source thread is archived (fenced) after this export.
+    pub source_archived: bool,
+}
+
+/// Parameters for importing a thread archive produced by
+/// `export_thread_archive` on another daemon.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportThreadArchiveParams {
+    /// Archive file path readable by this daemon.
+    pub archive_path: PathBuf,
+}
+
+/// Result of a successful thread archive import.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedThreadArchive {
+    /// Thread restored from the archive.
+    pub thread_id: ThreadId,
+    /// Store-owned rollout path for the thread's current segment.
+    pub rollout_path: PathBuf,
+}
+
 /// The sort key to use when listing stored threads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThreadSortKey {

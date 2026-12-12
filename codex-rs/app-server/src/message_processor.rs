@@ -1511,6 +1511,14 @@ impl MessageProcessor {
                     .await;
                 Ok(Some(ThreadSampleCancelResponse {}.into()))
             }
+            ClientRequest::ThreadImport { params, .. } => {
+                self.thread_processor.thread_import(params).await
+            }
+            ClientRequest::ThreadExport { params, .. } => {
+                self.thread_processor
+                    .thread_export(request_id.clone(), params)
+                    .await
+            }
             ClientRequest::ThreadArchive { params, .. } => {
                 self.thread_processor
                     .thread_archive(request_id.clone(), params)
