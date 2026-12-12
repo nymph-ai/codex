@@ -30,8 +30,12 @@ use crate::thread_sample::SampleThread;
 use crate::thread_sample::generate_sample;
 use crate::turn_metadata::TurnCache;
 use codex_app_server_protocol::SelectedCapabilityRoot;
+use codex_app_server_protocol::ThreadExportParams;
+use codex_app_server_protocol::ThreadExportResponse;
 use codex_app_server_protocol::ThreadHistoryMode as ApiThreadHistoryMode;
 use codex_app_server_protocol::ThreadImageReadParams;
+use codex_app_server_protocol::ThreadImportParams;
+use codex_app_server_protocol::ThreadImportResponse;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemOutputDeferral;
 use codex_app_server_protocol::ThreadItemPayload;
@@ -784,6 +788,129 @@ impl ThreadRequestProcessor {
                 ThreadRevertedNotification { thread_id },
             ))
             .await;
+        Ok(None)
+    }
+
+    /// Cross-daemon restore: adopt a rollout written by another daemon into
+    /// this daemon's store. Import only registers the thread; drive it with
+    /// `thread/resume` by id afterwards, exactly like a natively written
+    /// thread. Resume-by-path semantics are unchanged.
+    pub(crate) async fn thread_import(
+        &self,
+        params: ThreadImportParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let _thread_list_state_permit = self.acquire_thread_list_state_permit().await?;
+        let destination = match (params.path, params.archive_path) {
+            (Some(path), None) => self
+                .thread_store
+                .import_rollout(path)
+                .await
+                .map_err(|err| thread_store_mutation_error("import", err))?,
+            (None, Some(archive_path)) => {
+                self.thread_store
+                    .import_thread_archive(codex_thread_store::ImportThreadArchiveParams {
+                        archive_path,
+                    })
+                    .await
+                    .map_err(|err| thread_store_mutation_error("import", err))?
+                    .rollout_path
+            }
+            _ => {
+                return Err(invalid_request(
+                    "exactly one of `path` or `archivePath` must be set",
+                ));
+            }
+        };
+        let stored_thread = self
+            .thread_store
+            .read_thread_by_rollout_path(StoreReadThreadByRolloutPathParams {
+                rollout_path: destination.clone(),
+                include_archived: true,
+                include_history: false,
+            })
+            .await
+            .map_err(thread_store_resume_read_error)?;
+        let (thread, _) = thread_from_stored_thread(
+            stored_thread,
+            self.config.model_provider_id.as_str(),
+            &self.config.cwd,
+        )?;
+        Ok(Some(
+            ThreadImportResponse {
+                thread,
+                path: destination,
+            }
+            .into(),
+        ))
+    }
+
+    /// Cross-daemon snapshot/restore: pack one cold thread into a
+    /// daemon-owned archive (lineage, goal, attachments) for
+    /// `thread/import` on another daemon. A loaded thread must be idle;
+    /// it is persisted and unloaded first, so the archive is taken at a
+    /// quiescent checkpoint, never mid-turn. With `archiveSource` the
+    /// store archives the source as part of the export (exact move), and
+    /// subscribers hear about it like any other archive.
+    pub(crate) async fn thread_export(
+        &self,
+        request_id: ConnectionRequestId,
+        params: ThreadExportParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let _thread_list_state_permit = self.acquire_thread_list_state_permit().await?;
+        let thread_id = ThreadId::from_string(&params.thread_id)
+            .map_err(|_| invalid_request(format!("invalid thread id `{}`", params.thread_id)))?;
+        let subtree_thread_ids = self.state_db_spawn_subtree_thread_ids(thread_id).await?;
+        if subtree_thread_ids.len() > 1 {
+            return Err(invalid_request(format!(
+                "thread {thread_id} has spawned descendants; thread archives move one thread at a time"
+            )));
+        }
+        if let Ok(thread) = self.thread_manager.get_thread(thread_id).await {
+            let thread_state = self.thread_state_manager.thread_state(thread_id).await;
+            let has_active_turn = thread_state.lock().await.active_turn_snapshot().is_some();
+            if has_active_turn || matches!(thread.agent_status().await, AgentStatus::Running) {
+                return Err(invalid_request(format!(
+                    "thread {thread_id} is mid-turn; let it finish or interrupt it before exporting it"
+                )));
+            }
+            if !thread.config_snapshot().await.ephemeral {
+                self.thread_store
+                    .persist_thread(thread_id, PersistContext::Standard)
+                    .await
+                    .map_err(|err| thread_store_mutation_error("export", err))?;
+            }
+            self.prepare_thread_for_archive(thread_id).await?;
+        }
+        let exported = self
+            .thread_store
+            .export_thread_archive(codex_thread_store::ExportThreadArchiveParams {
+                thread_id,
+                archive_source: params.archive_source,
+            })
+            .await
+            .map_err(|err| thread_store_mutation_error("export", err))?;
+        let source_archived = exported.source_archived;
+        self.outgoing
+            .send_response(
+                request_id,
+                ThreadExportResponse {
+                    thread_id: exported.thread_id.to_string(),
+                    archive_path: exported.archive_path,
+                    sha256: exported.sha256,
+                    byte_len: exported.byte_len,
+                    source_archived,
+                },
+            )
+            .await;
+        if source_archived {
+            self.outgoing
+                .send_server_notification(ServerNotification::ThreadArchived(
+                    ThreadArchivedNotification {
+                        thread_id: thread_id.to_string(),
+                    },
+                ))
+                .await;
+        }
         Ok(None)
     }
 
