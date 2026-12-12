@@ -425,6 +425,61 @@ async fn a_move_returns_to_the_daemon_holding_its_archived_copy() {
     );
 }
 
+/// The generation drain's sequence: a snapshot export (`archiveSource: false`),
+/// import on the destination, then `thread/archive` at the source. The thread
+/// later moves back from the destination onto that archived copy.
+#[tokio::test]
+async fn the_drains_snapshot_then_archive_move_can_return() {
+    let a = home().await;
+    let b = home().await;
+    let thread_id = create(&a, "on a").await;
+    set_goal(&a, thread_id, "a").await;
+
+    let archive = export(&a, thread_id, /*archive_source*/ false).await;
+    assert!(read(&a, thread_id).await.archived_at.is_none());
+    import(&b, archive).await.expect("a -> b");
+    a.store
+        .archive_thread(ArchiveThreadParams { thread_id })
+        .await
+        .expect("fence a after the import");
+    assert!(read(&a, thread_id).await.archived_at.is_some());
+
+    append(&b, thread_id, &["on b"]).await;
+    let goal_b = set_goal(&b, thread_id, "b").await;
+    let archive = export(&b, thread_id, /*archive_source*/ false).await;
+    let back = import(&a, archive)
+        .await
+        .expect("b -> a lands on the copy the drain archived");
+    b.store
+        .archive_thread(ArchiveThreadParams { thread_id })
+        .await
+        .expect("fence b after the import");
+
+    assert!(read(&a, thread_id).await.archived_at.is_none());
+    assert_eq!(messages(&back.rollout_path).await, vec!["on a", "on b"]);
+    assert_eq!(
+        a.state
+            .thread_goals()
+            .get_thread_goal(thread_id)
+            .await
+            .expect("read goal"),
+        Some(goal_b)
+    );
+    assert_eq!(
+        rollout_files(&a.path, thread_id),
+        vec![back.rollout_path.clone()]
+    );
+
+    // A third hop onto B's archived copy works the same way.
+    append(&a, thread_id, &["on a again"]).await;
+    let archive = export(&a, thread_id, /*archive_source*/ false).await;
+    let again = import(&b, archive).await.expect("a -> b again");
+    assert_eq!(
+        messages(&again.rollout_path).await,
+        vec!["on a", "on b", "on a again"]
+    );
+}
+
 #[tokio::test]
 async fn a_move_back_refuses_an_archived_copy_that_diverged() {
     let a = home().await;
