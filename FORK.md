@@ -4,9 +4,9 @@ This repository is a source fork of https://github.com/openai/codex. Fork behavi
 is implemented and reviewed as ordinary commits in the source tree. Building the
 fork does not require applying Codex source patches from the NymphAI monorepo.
 
-The current upstream baseline is `rust-v0.177.3`
-(`2fa942ab837a7506bdaba759072956717f496a9d`), the newest stable release
-verified on 2026-12-12. The Rust workspace declares version `0.177.3`.
+The current upstream baseline is `rust-v0.180.0-alpha.8`
+(`f3be2adf3d79cb6e53b017b22f852bc98cf9af51`).
+The Rust workspace declares version `0.180.0-alpha.8`.
 
 ## What the fork carries
 
